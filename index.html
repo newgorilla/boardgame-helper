@@ -344,7 +344,9 @@ input[type=range]{width:100%;accent-color:#38BDF8}
     </div>
     <div class="scan-actions">
       <button class="chip" id="flipBtn">🔄 表側へ切替</button>
+      <button class="chip" id="torchBtn" style="display:none">💡 ライト</button>
     </div>
+    <p class="hint" style="margin-top:6px">反射が強いときは、カードを少し傾けるか、照明を避けると読みやすくなります。読み取れないときは「撮影して読取」も試してください。</p>
     <div class="target-row">
       <span>加算先</span>
       <button class="chip on" data-target="p1" id="scanTargetP1">PLAYER 1</button>
@@ -1230,27 +1232,120 @@ if('BarcodeDetector' in window){
 const canvas = document.createElement('canvas');
 const ctx = canvas.getContext('2d', { willReadFrequently:true });
 
-async function decodeFrom(source, w, h, maxDim){
-  if(!w || !h) return null;
+function contrastStretch(img){
+  const d = img.data;
+  const hist = new Uint32Array(256);
+  for(let i = 0; i < d.length; i += 4){
+    const y = (d[i] * 0.299 + d[i+1] * 0.587 + d[i+2] * 0.114) | 0;
+    hist[y]++;
+  }
+  const total = d.length / 4;
+  const loCut = total * 0.04, hiCut = total * 0.96;
+  let acc = 0, lo = 0, hi = 255;
+  for(let v = 0; v < 256; v++){ acc += hist[v]; if(acc >= loCut){ lo = v; break; } }
+  acc = 0;
+  for(let v = 0; v < 256; v++){ acc += hist[v]; if(acc >= hiCut){ hi = v; break; } }
+  if(hi - lo < 24) { lo = 0; hi = 255; }
+  const span = hi - lo || 1;
+  const lut = new Uint8ClampedArray(256);
+  for(let v = 0; v < 256; v++) lut[v] = Math.max(0, Math.min(255, ((v - lo) * 255) / span));
+  for(let i = 0; i < d.length; i += 4){
+    const y = (d[i] * 0.299 + d[i+1] * 0.587 + d[i+2] * 0.114) | 0;
+    const nv = lut[y];
+    d[i] = d[i+1] = d[i+2] = nv;
+  }
+  return img;
+}
+
+function frameSize(source){
+  return {
+    w: source.videoWidth || source.naturalWidth || source.width || 0,
+    h: source.videoHeight || source.naturalHeight || source.height || 0
+  };
+}
+
+async function decodeOne(source, mode){
+  const sz = frameSize(source);
+  if(!sz.w || !sz.h) return null;
+
+  let sx = 0, sy = 0, sw = sz.w, sh = sz.h;
+  if(mode === 'crop'){
+    sw = Math.round(sz.w * 0.62);
+    sh = Math.round(sz.h * 0.62);
+    sx = Math.round((sz.w - sw) / 2);
+    sy = Math.round((sz.h - sh) / 2);
+  }
+
+  const target = (mode === 'crop') ? 900 : 780;
+  const scale = Math.min(1, target / Math.max(sw, sh));
+  const cw = Math.max(1, Math.round(sw * scale));
+  const ch = Math.max(1, Math.round(sh * scale));
+  canvas.width = cw; canvas.height = ch;
+  try{
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, cw, ch);
+  }catch(e){
+    return null;
+  }
+
+  let img = ctx.getImageData(0, 0, cw, ch);
+  if(mode === 'contrast') img = contrastStretch(img);
+
+  if(typeof window.jsQR === 'function'){
+    const code = window.jsQR(img.data, cw, ch, { inversionAttempts: 'attemptBoth' });
+    if(code && code.data) return code.data;
+  }
+  return null;
+}
+
+/* tries a few looks at the same frame: straight, zoomed centre, contrast-boosted */
+const VARIANT_ORDERS = [['full', 'contrast'], ['crop', 'full'], ['contrast', 'crop'], ['crop', 'contrast']];
+let variantTurn = 0;
+
+async function decodeFrom(source){
+  const sz = frameSize(source);
   if(detector){
     try{
       const codes = await detector.detect(source);
       if(codes && codes.length && codes[0].rawValue) return codes[0].rawValue;
     }catch(e){}
   }
-  if(typeof window.jsQR === 'function'){
-    const limit = maxDim || 720;
-    const scale = Math.min(1, limit / Math.max(w, h));
-    const cw = Math.max(1, Math.floor(w*scale));
-    const ch = Math.max(1, Math.floor(h*scale));
-    canvas.width = cw; canvas.height = ch;
-    ctx.drawImage(source, 0, 0, cw, ch);
-    const data = ctx.getImageData(0, 0, cw, ch);
-    const code = window.jsQR(data.data, cw, ch, { inversionAttempts:'attemptBoth' });
-    if(code && code.data) return code.data;
+  const order = VARIANT_ORDERS[variantTurn++ % VARIANT_ORDERS.length];
+  for(const mode of order){
+    const out = await decodeOne(source, mode);
+    if(out) return out;
   }
   return null;
 }
+
+let torchOn = false;
+const torchBtn = document.getElementById('torchBtn');
+
+async function setupTorch(){
+  torchOn = false;
+  torchBtn.style.display = 'none';
+  torchBtn.classList.remove('on');
+  try{
+    const track = stream && stream.getVideoTracks && stream.getVideoTracks()[0];
+    if(!track || !track.getCapabilities) return;
+    const caps = track.getCapabilities();
+    if(caps && caps.torch){
+      torchBtn.style.display = 'inline-block';
+    }
+  }catch(e){}
+}
+
+torchBtn.addEventListener('click', async () => {
+  try{
+    const track = stream && stream.getVideoTracks && stream.getVideoTracks()[0];
+    if(!track) return;
+    torchOn = !torchOn;
+    await track.applyConstraints({ advanced: [{ torch: torchOn }] });
+    torchBtn.classList.toggle('on', torchOn);
+    torchBtn.textContent = torchOn ? '💡 ライト ON' : '💡 ライト';
+  }catch(e){
+    toast('ライトを切り替えられませんでした', '', { warn:true });
+  }
+});
 
 function stopCamera(){
   if(rafId){ cancelAnimationFrame(rafId); rafId = null; }
@@ -1277,16 +1372,24 @@ async function startCamera(){
   }
   try{
     stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode:{ ideal: facing }, width:{ ideal:1280 }, height:{ ideal:720 } },
+      video: { facingMode:{ ideal: facing }, width:{ ideal:1920 }, height:{ ideal:1080 } },
       audio: false
     });
     video.srcObject = stream;
     await video.play();
     scanStatus.style.display = 'none';
+    setupTorch();
+    try{
+      const track = stream.getVideoTracks()[0];
+      const caps = track.getCapabilities ? track.getCapabilities() : {};
+      if(caps && (caps.exposureMode || []).indexOf('continuous') >= 0){
+        await track.applyConstraints({ advanced: [{ exposureMode: 'continuous' }] });
+      }
+    }catch(e){}
     const loop = async () => {
       if(!stream) return;
       if(video.readyState >= video.HAVE_ENOUGH_DATA){
-        const raw = await decodeFrom(video, video.videoWidth, video.videoHeight, 720);
+        const raw = await decodeFrom(video);
         if(raw){
           handlePayload(raw, false);
           /* continuous scanning: keep the camera running */
@@ -1319,7 +1422,11 @@ photoInput.addEventListener('change', (ev) => {
   const img = new Image();
   const url = URL.createObjectURL(file);
   img.onload = async () => {
-    const raw = await decodeFrom(img, img.naturalWidth, img.naturalHeight, 1080);
+    let raw = null;
+    for(const mode of ['full', 'crop', 'contrast']){
+      raw = await decodeOne(img, mode);
+      if(raw) break;
+    }
     URL.revokeObjectURL(url);
     photoInput.value = '';
     if(raw) handlePayload(raw, true);
