@@ -295,11 +295,11 @@ input[type=range]{width:100%;accent-color:#38BDF8}
       <span class="sheet-title">⚙️ カード効果設定</span>
       <button class="close-btn" data-close="settingsModal">✕</button>
     </div>
-    <p class="hint">QRで読んだカードIDごとに、コインの増減を決められます（例: B001 → +1）。</p>
+    <p class="hint">QRで読んだカードIDごとに、コインの増減を決められます（例: B01 → +1）。</p>
     <div class="series-filter" id="seriesFilter"></div>
     <div id="singleView">
       <form class="add-form" id="addForm">
-        <input class="text-input" id="newId" placeholder="ID（例: B005）" maxlength="16" autocapitalize="characters" required>
+        <input class="text-input" id="newId" placeholder="ID（例: B05）" maxlength="16" autocapitalize="characters" required>
         <input class="text-input" id="newVal" type="number" placeholder="±コイン" step="1" min="-40" max="40" required>
         <button class="primary" type="submit">保存</button>
       </form>
@@ -355,7 +355,7 @@ input[type=range]{width:100%;accent-color:#38BDF8}
     <label class="photo-label" for="photoInput">📸 撮影して読取</label>
     <input type="file" id="photoInput" accept="image/*" capture="environment" style="display:none">
     <div class="manual">
-      <input class="text-input" id="manualId" placeholder="カードIDを直接入力（例: B001）" maxlength="16" autocapitalize="characters">
+      <input class="text-input" id="manualId" placeholder="カードIDを直接入力（例: B01）" maxlength="16" autocapitalize="characters">
       <button class="primary" id="manualApply">適用</button>
     </div>
   </div>
@@ -481,7 +481,7 @@ function loadCards(){
       if(p && typeof p === 'object' && !Array.isArray(p)) return p;
     }
   }catch(e){}
-  return { 'B001':1, 'B002':2, 'B003':3, 'B004':5, 'C001':2 };
+  return { 'B01':1, 'B02':2, 'B03':3, 'B04':5, 'C01':2 };
 }
 function saveCards(){
   try{ localStorage.setItem(CARDS_KEY, JSON.stringify(cardEffects)); }catch(e){}
@@ -509,6 +509,20 @@ function saveImages(){
     return false;
   }
 }
+
+/* 旧3桁ID（B001）の保存データを2桁（B01）へ移行 */
+(function migrateCardIds(){
+  const fix = (src) => {
+    const out = {};
+    const keys = Object.keys(src || {});
+    keys.forEach(k => { if(normalizeId(k) === k) out[k] = src[k]; });
+    keys.forEach(k => { const nk = normalizeId(k); if(nk && !(nk in out)) out[nk] = src[k]; });
+    return out;
+  };
+  const ne = fix(cardEffects), ni = fix(cardImages);
+  if(JSON.stringify(ne) !== JSON.stringify(cardEffects)){ cardEffects = ne; saveCards(); }
+  if(JSON.stringify(ni) !== JSON.stringify(cardImages)){ cardImages = ni; saveImages(); }
+})();
 
 /* shrink before storing: localStorage is only a few MB */
 function shrinkImage(file, maxDim, cb){
@@ -1107,7 +1121,7 @@ imgBulkInput.addEventListener('change', (ev) => {
     return { file: f, id: normalizeId(base) };
   }).filter(j => j.id);
 
-  if(!jobs.length){ toast('登録できませんでした', 'ファイル名をカードIDにしてください（例: B001.jpg）', { warn:true }); return; }
+  if(!jobs.length){ toast('登録できませんでした', 'ファイル名をカードIDにしてください（例: B01.jpg）', { warn:true }); return; }
 
   let i = 0, ok = 0, failed = 0;
   toast('まとめて登録中...', jobs.length + '枚');
@@ -1202,7 +1216,14 @@ function normalizeId(raw){
   if(q) s = q[1];
   else if(s.indexOf('/') >= 0){ const parts = s.split('/').filter(Boolean); s = parts[parts.length-1] || s; }
   s = s.replace(/^CARD\s*:\s*/i, '');
-  return s.trim().toUpperCase();
+  s = s.trim().toUpperCase();
+  /* 旧3桁表記（B001）は2桁（B01）に正規化。B01〜B99（3文字）に統一 */
+  const m = s.match(/^([A-Z]+)[-_ ]?0*(\d{1,3})$/);
+  if(m){
+    const n = parseInt(m[2], 10);
+    if(n >= 1 && n <= 99) return m[1] + (n < 10 ? '0' + n : String(n));
+  }
+  return s;
 }
 
 /* ---------------- QR scanner ---------------- */
