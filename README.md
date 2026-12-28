@@ -8,3 +8,4 @@
 - 9:16の合成録画
 
 https://newgorilla.github.io/boardgame-helper/
+- cards/ に置いたQRなしのカード画像（ファイル名=カードID）は、アプリが自動で読み込みます

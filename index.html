@@ -317,7 +317,7 @@ input[type=range]{width:100%;accent-color:#38BDF8}
       <button class="chip" id="imgExportBtn">🖼 書き出す</button>
       <button class="chip" id="imgImportBtn">📥 画像を読み込む</button>
     </div>
-    <p class="hint" style="margin-top:6px">カード画像は端末（localStorage）に保存されます。機種変更やブラウザ変更のときは「書き出す」でバックアップしてください。</p>
+    <p class="hint" style="margin-top:6px">カード画像は端末（localStorage）に保存されます。アプリと同じ公開ページの cards/ に、カードIDの名前（例: cards/B01.jpg）で置いた画像は自動で読み込みます。機種変更やブラウザ変更のときは「書き出す」でバックアップしてください。</p>
     <input type="file" id="imgInput" accept="image/*" style="display:none">
     <input type="file" id="imgBulkInput" accept="image/*" multiple style="display:none">
     <input type="file" id="imgBundleInput" accept="application/json,text/plain" style="display:none">
@@ -523,6 +523,54 @@ function saveImages(){
   if(JSON.stringify(ne) !== JSON.stringify(cardEffects)){ cardEffects = ne; saveCards(); }
   if(JSON.stringify(ni) !== JSON.stringify(cardImages)){ cardImages = ni; saveImages(); }
 })();
+
+/* ---- remote card images: 同じ公開ページの cards/ からQRなし画像を自動で読む ----
+   置き方: cards/B01.jpg（または .png）。端末に手で登録した画像（cardImages）が優先。 */
+const REMOTE_IMAGE_DIR = 'cards/';
+const remoteImages = {};        // 取得済み（このセッションだけ保持）
+const remoteLoading = {};       // id -> 待っているコールバック
+const remoteTried = new Set();  // 見つからなかったIDを覚えておく
+
+function getCardImage(id){
+  return cardImages[id] || remoteImages[id] || null;
+}
+
+function ensureRemoteImage(id, cb){
+  if(!id){ if(cb) cb(null); return; }
+  const have = getCardImage(id);
+  if(have){ if(cb) cb(have); return; }
+  if(remoteLoading[id]){ if(cb) remoteLoading[id].push(cb); return; }
+  if(remoteTried.has(id)){ if(cb) cb(null); return; }
+  remoteTried.add(id);
+  const waiters = remoteLoading[id] = [];
+  if(cb) waiters.push(cb);
+  const exts = ['jpg', 'png'];
+  let i = 0, netErr = false;
+  const finish = (dataUrl) => {
+    delete remoteLoading[id];
+    if(dataUrl) remoteImages[id] = dataUrl;
+    else if(netErr) remoteTried.delete(id);
+    waiters.forEach(fn => { try{ fn(dataUrl); }catch(e){} });
+    if(dataUrl && lastCardId === id) syncFlashImage(id);
+  };
+  const attempt = () => {
+    if(i >= exts.length){ finish(null); return; }
+    const url = REMOTE_IMAGE_DIR + encodeURIComponent(id) + '.' + exts[i++];
+    fetch(url).then(r => {
+      if(!r.ok){ const e = new Error('status ' + r.status); e.status = r.status; throw e; }
+      return r.blob();
+    }).then(blob => {
+      const fr = new FileReader();
+      fr.onload = () => finish(String(fr.result));
+      fr.onerror = () => finish(URL.createObjectURL(blob));
+      fr.readAsDataURL(blob);
+    }).catch(err => {
+      if(!err || !err.status) netErr = true;
+      attempt();
+    });
+  };
+  attempt();
+}
 
 /* shrink before storing: localStorage is only a few MB */
 function shrinkImage(file, maxDim, cb){
@@ -1027,12 +1075,14 @@ function renderSettings(){
     const img = document.createElement('button');
     img.className = 'db-img';
     img.title = 'カード画像';
-    if(cardImages[id]){
+    const rowSrc = getCardImage(id);
+    if(rowSrc){
       const im = document.createElement('img');
-      im.src = cardImages[id];
+      im.src = rowSrc;
       img.appendChild(im);
     }else{
       img.textContent = '画像';
+      ensureRemoteImage(id, (url) => { if(url) renderSettings(); });
     }
     img.addEventListener('click', () => {
       imgInput.dataset.id = id;
@@ -1472,14 +1522,27 @@ document.querySelectorAll('.target-chip').forEach(b => {
   });
 });
 
+function syncFlashImage(id){
+  const im = document.getElementById('cardFlashImg');
+  const src = getCardImage(id);
+  if(src && lastCardId === id){
+    im.src = src;
+    im.style.display = 'block';
+  }
+}
+
 function showFlash(id, msg){
   const im = document.getElementById('cardFlashImg');
-  if(cardImages[id]){
-    im.src = cardImages[id];
+  const src = getCardImage(id);
+  if(src){
+    im.src = src;
     im.style.display = 'block';
   }else{
     im.removeAttribute('src');
     im.style.display = 'none';
+    ensureRemoteImage(id, (url) => {
+      if(url && lastCardId === id && !cardFlash.classList.contains('hide')) syncFlashImage(id);
+    });
   }
   document.getElementById('cardFlashText').textContent = msg;
   cardFlash.classList.remove('hide');
@@ -1561,11 +1624,15 @@ function drawRecFrame(){
   drawRecPlayer('p2', 40, 700, W - 80, 250, false);
   drawRecPlayer('p1', 40, 990, W - 80, 250, false);
 
-  if(lastCardId && cardImages[lastCardId]){
+  const recSrc = lastCardId ? getCardImage(lastCardId) : null;
+  if(lastCardId && !recSrc) ensureRemoteImage(lastCardId);
+  if(lastCardId && recSrc){
     try{
-      const im = recImageCache.get(lastCardId) || new Image();
-      if(!recImageCache.has(lastCardId)){
-        im.src = cardImages[lastCardId];
+      let im = recImageCache.get(lastCardId);
+      if(!im || im.dataset.src !== recSrc){
+        im = new Image();
+        im.dataset.src = recSrc;
+        im.src = recSrc;
         recImageCache.set(lastCardId, im);
       }
       if(im.complete && im.naturalWidth){
